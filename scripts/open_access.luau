@@ -1538,7 +1538,7 @@ local keys = { all = no_key, weapons = no_key, doors = no_key, nxt = no_key, bac
 local status_line = ""
 local function update_status()
     if halted then
-        status_line = "Open Access: stopped (a game call crashed); restart the game"
+        status_line = "" -- it goes on by itself, the log says why it stopped
         return
     end
     if not on.hud or not (on.weapons or on.doors or on.places or on.aim) then
@@ -1599,6 +1599,59 @@ end
 
 local perf_last = 0.0
 
+-- Changed here: while a save loads there is no script for the game to book an item set on, and
+-- ITEMSETS::CREATE_ITEMSET crashes. So nothing is asked of the game until the world has been back for a
+-- while. These three are safe to ask at any time. If a call crashes all the same, the mod
+-- tries again once the world is steady, at most three times.
+local SETTLE, RETRY_AFTER, RETRIES = 3.0, 10.0, 3
+local world = { since = -1.0, waiting = false, retries = 0, stopped = false }
+
+local function ask(name: string, sig: string): any
+    local ok, v = pcall(vise.native.call, name, sig)
+    if ok then
+        return v
+    end
+    return nil
+end
+
+local function world_ready(): boolean
+    local thread = ask("SCRIPT::GET_ID_OF_THIS_THREAD", "->i32")
+    local loading = ask("DLC::GET_IS_LOADING_SCREEN_ACTIVE", "->b")
+    local faded = ask("CAMERA::IS_SCREEN_FADED_OUT", "->b")
+    local here = type(thread) == "number" and thread ~= 0
+    if not here or loading ~= false then
+        scan_set = nil -- it went with the script it was booked on
+    end
+    if not here or loading ~= false or faded ~= false then
+        world.since = -1.0
+        doors = {}
+        scan.phase = "idle"
+        scan.nxt = 0
+        if not world.waiting then
+            world.waiting = true
+            log("waiting, the game is loading")
+        end
+        return false
+    end
+    if world.since < 0 then
+        world.since = clock
+    end
+    if clock - world.since < SETTLE then
+        return false
+    end
+    if world.waiting then
+        world.waiting = false
+        log("the world is back, going on")
+    end
+    if halted and world.retries < RETRIES and clock - world.since >= RETRY_AFTER then
+        world.retries += 1
+        halted = false
+        scan_set = nil
+        log(string.format("trying again after a crashed game call (%d of %d)", world.retries, RETRIES))
+    end
+    return true
+end
+
 local function main_tick()
     if not started then
         started = true
@@ -1630,7 +1683,15 @@ local function main_tick()
         bridge:sync(false)
     end
 
+    local ready = world_ready()
     if halted then
+        world.since = if world.stopped then world.since else -1.0
+        world.stopped = true
+        update_status()
+        return
+    end
+    world.stopped = false
+    if not ready then
         update_status()
         return
     end
