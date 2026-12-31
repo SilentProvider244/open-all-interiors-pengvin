@@ -23,6 +23,8 @@
 -- VISE menu (F4 or Insert, pad RB + D-pad left) > Extensions & Custom Menus > Open Access.
 -- PengVIn port (25 Dec 2026, burhan522): no key chords, only the doors near you at first, and doors are left
 -- alone in story missions and near the bank vaults. See README.md.
+-- PengVIn port (31 Dec 2026): doors come from the game's own door list (lib\open_access_doorlist), no longer
+-- from searches for objects; "Shut, to break open" as a choice; the doors of VI Interiors are left to it.
 -- Your choices are remembered between starts (scripts\.data\open_access.json).
 --
 -- What it does (natives from rage.tools; results go to vise.log on "open_access:" lines):
@@ -80,6 +82,12 @@ end
 for _, it in ipairs(require("open_access_interiors3")) do -- v7: every copy of repeated buildings (motel rooms)
     table.insert(INTERIORS, it)
 end
+
+-- Added here: the game's own door list, and the doors that are VI Interiors' business.
+local DoorList = require("open_access_doorlist")
+local VI_DOORS: { { number } } = require("open_access_vi_doors")
+local LIST_RADIUS = 60.0
+local ROOMS_AGAIN = 120.0 -- seconds until the interiors are read anew
 
 local DELIGHTS_HASH = 0xCF7E7A01
 local DELIGHTS = { -6361.24, 3588.36, 7.80 }
@@ -199,7 +207,7 @@ end
 
 -- On from the first start (v4, 8 Dec: the user expected it to work without pressing Ctrl+Shift+O);
 -- whatever you switch in the menu or with the keys is remembered and wins over these.
-local on = { weapons = false, doors = true, aim = false, places = false, force = false, hud = false, hold_mission = true, hold_vault = true } -- changed here: only doors near you
+local on = { weapons = false, doors = true, aim = false, places = false, force = false, hud = false, hold_mission = true, hold_vault = true, breakin = false } -- changed here: only doors near you
 local learned = { step = 0, etype = 3 } -- best unlock step; entity type that lists objects
 local testing = false
 local test_saved: { [string]: boolean }? = nil -- your toggles while the self-test runs
@@ -389,6 +397,17 @@ end
 -- Unlocking doors
 -- ---------------------------------------------------------------------------
 
+-- Shut, but to be broken open: the marks that the game's own shut houses have.
+local function make_breakable(door: any)
+    local marks = DoorList.LOCKED + DoorList.BREAKABLE
+    call("OBJECT::_REQUEST_SET_DOOR_FLAGS", "u64,b,i32,i32,i32->", door, true, marks + DoorList.STUCK, marks, 0)
+end
+
+-- A door that is stuck stays shut without its lock too.
+local function unstick(door: any)
+    call("OBJECT::_REQUEST_SET_DOOR_FLAGS", "u64,b,i32,i32,i32->", door, true, DoorList.STUCK, 0, 0)
+end
+
 local STEP_NAMES = { "flags request (mask 1, value 0)", "flags request (value 0, mask 1)", "lock state 0", "access type unlocked" }
 local STEPS: { (any) -> () } = {
     function(d) call("OBJECT::_REQUEST_SET_DOOR_FLAGS", "u64,b,i32,i32,i32->", d, true, 1, 0, 0) end,
@@ -417,7 +436,7 @@ end
 
 type DoorRec = { id: any, tried: { [number]: boolean }, step: number, state: string, nxt: number, seen: number, relocks: number, near: number }
 local doors: { [string]: DoorRec } = {}
-local stats = { seen = 0, unlocked = 0, forced = 0, failed = 0, relocked = 0 }
+local stats = { seen = 0, unlocked = 0, forced = 0, failed = 0, relocked = 0, breakable = 0, unstuck = 0 }
 
 local visiting_close = false -- the doors being visited come from a scan just ahead of you
 
@@ -437,6 +456,24 @@ local function door_visit(key: string, door: any, followed: boolean?)
         rec.near = clock
     end
     if clock < rec.nxt then
+        return
+    end
+    if on.breakin then
+        if door_locked(door) ~= true then
+            rec.nxt = clock + 10
+            return
+        end
+        local _, breachable = call("OBJECT::_IS_BREACHABLE_DOOR", "u64->b", door)
+        local _, barred = call("OBJECT::_IS_BARRED_DOOR", "u64->b", door)
+        if (breachable ~= true or barred ~= true) and rec.step < 3 then
+            rec.step += 1
+            make_breakable(door)
+            if rec.step == 1 then
+                stats.breakable += 1
+                log("door " .. key .. ": shut, can be broken open")
+            end
+        end
+        rec.nxt = clock + 5
         return
     end
     local locked = door_locked(door)
@@ -534,12 +571,17 @@ local function near_vault(x: number, y: number): boolean
     return false
 end
 -- A search reaches further than you stand, so every door found also counts by its own place.
-local function vault_door(ent: any): boolean
-    if not on.hold_vault then
-        return false
+local function vi_door(x: number, y: number, z: number): boolean
+    for _, d in ipairs(VI_DOORS) do
+        if math.abs(d[1] - x) < 1.3 and math.abs(d[2] - y) < 1.3 and math.abs(d[3] - z) < 1.0 then
+            return true
+        end
     end
-    local ok, x, y = coords_of(ent)
-    return not ok or near_vault(x, y)
+    return false
+end
+local function left_alone(ent: any): boolean
+    local ok, x, y, z = coords_of(ent)
+    return not ok or near_vault(x, y) or vi_door(x, y, z)
 end
 local hold = { nxt = 0.0, on = true, why = "" }
 local function doors_on_hold(ped: string): boolean
@@ -661,7 +703,7 @@ local function scan_tick(ped: string)
             local ent = entity_at(i)
             if ent then
                 local door = door_of(ent)
-                if door ~= nil and not vault_door(ent) then
+                if door ~= nil and not left_alone(ent) then
                     scan.found[tostring(door)] = door
                 end
             end
@@ -703,6 +745,88 @@ local function scan_tick(ped: string)
     end
 end
 
+-- Added here: the same from the game's own door list. All its doors are looked through about once a second.
+local list: any = nil
+local list_known = false
+local rooms_read = -1000.0
+local room_doors: { [string]: boolean } = {} -- whether a stuck door is one of an interior
+
+local function door_list(): any
+    if not list_known then
+        list_known = true
+        local base = nil
+        if type(vise.memory) == "table" then
+            local ok, v = call("VISE::_GAME_IMAGE_BASE", "->u64")
+            if ok and type(v) == "string" and #v == 18 then
+                base = (tonumber(string.sub(v, 3, 10), 16) :: number) * 4294967296 + (tonumber(string.sub(v, 11), 16) :: number)
+            end
+        end
+        if base ~= nil and base ~= 0 then
+            list = DoorList.new(vise.memory.read, base)
+            log("doors: from the game's own list")
+        else
+            log("doors: the game's list cannot be read, searching for doors instead")
+        end
+    end
+    return if list ~= nil and list.ok then list else nil
+end
+
+local function list_tick(ped: string): boolean
+    local doorlist = door_list()
+    if doorlist == nil then
+        return false
+    end
+    local ok, x, y = coords_of(ped)
+    if not ok then
+        return true
+    end
+    if clock - rooms_read > ROOMS_AGAIN then
+        rooms_read = clock
+        doorlist.rooms_done, room_doors = false, {}
+    end
+    doorlist:rooms_tick()
+    local round = doorlist.rounds
+    for _, d in ipairs(doorlist:near(x, y, LIST_RADIUS)) do
+        local key, flags, dx, dy, dz = d[1], d[2], d[3], d[4], d[5]
+        local locked = bit32.band(flags, DoorList.LOCKED) ~= 0
+            and bit32.band(flags, DoorList.STUCK + DoorList.UNLOCK_OVERRIDE) ~= DoorList.UNLOCK_OVERRIDE
+        local stuck = bit32.band(flags, DoorList.STUCK) ~= 0
+        if not (locked or stuck or doors[key] ~= nil) then
+            continue
+        end
+        if near_vault(dx, dy) or vi_door(dx, dy, dz) then
+            continue
+        end
+        if stuck then
+            -- Many of these are only the front of a house. Those that belong to an interior open.
+            if room_doors[key] == nil and #doorlist.rooms > 0 then
+                room_doors[key] = doorlist:at_room(dx, dy, dz)
+                if room_doors[key] then
+                    stats.unstuck += 1
+                    log("door " .. key .. ": was stuck, belongs to an interior")
+                end
+            end
+            if not room_doors[key] then
+                continue
+            end
+            unstick(key)
+        end
+        door_visit(key, key)
+    end
+    if not doorlist.ok then
+        log("doors: " .. doorlist.why .. ", searching for doors instead")
+        return false
+    end
+    if doorlist.rounds ~= round then
+        for key, rec in pairs(doors) do
+            if clock - rec.seen > 120 then
+                doors[key] = nil
+            end
+        end
+    end
+    return true
+end
+
 -- v6: a door being unlocked is looked at again 0.4 s after each step, not only when a scan happens to
 -- find it again. v8: so is a door that is held open or that something locked again, while a scan saw
 -- it in the last 5 s.
@@ -722,13 +846,18 @@ end
 local doors_last_log = 0.0
 local doors_last_line = ""
 local function doors_report()
-    if clock - doors_last_log >= 60.0 and (stats.unlocked + stats.forced + stats.failed + stats.relocked) > 0 then
+    if clock - doors_last_log >= 60.0 and (stats.breakable + stats.unlocked + stats.forced + stats.failed + stats.relocked) > 0 then
         doors_last_log = clock
-        local key = string.format("%d/%d/%d/%d/%d", stats.seen, stats.unlocked, stats.forced, stats.failed, stats.relocked)
+        local key = string.format("%d/%d/%d/%d/%d/%d", stats.breakable, stats.seen, stats.unlocked, stats.forced, stats.failed, stats.relocked)
         if key == doors_last_line then
             return
         end
         doors_last_line = key
+        if list ~= nil and list.ok then
+            log(string.format("doors: %d seen, %d unlocked, %d made to break open, %d no longer stuck, %d would not open, %d locked again (%d in the game's list, %d interiors)",
+                stats.seen, stats.unlocked, stats.breakable, stats.unstuck, stats.failed, stats.relocked, list.total, #list.rooms))
+            return
+        end
         log(string.format("doors: %d seen, %d unlocked, %d held open, %d would not open, %d locked again (last scan: %d objects, %d doors)",
             stats.seen, stats.unlocked, stats.forced, stats.failed, stats.relocked, scan.last_items, scan.last_doors))
     end
@@ -758,8 +887,8 @@ local function aim_tick(player: any)
     aim_last = clock
     local ent = aimed_entity(player)
     if ent then
-        -- Aiming reaches further than the pause around you, so a door at a vault counts by its own place.
-        if vault_door(ent) then
+        -- Aiming reaches further than the pause around you, so a door counts by its own place.
+        if left_alone(ent) then
             return
         end
         local door = door_of(ent)
@@ -1450,7 +1579,7 @@ local function selftest(wait_near: { number }?)
     end
 
     -- 6. the automatic door mode for a few scans, here
-    stats = { seen = 0, unlocked = 0, forced = 0, failed = 0, relocked = 0 }
+    stats = { seen = 0, unlocked = 0, forced = 0, failed = 0, relocked = 0, breakable = 0, unstuck = 0 }
     doors = {}
     scan.phase = "idle"
     scan.nxt = 0
@@ -1485,6 +1614,9 @@ local function set_flag(key: string, value: boolean, what: string)
         entrances, doors = {}, {}
         scan.phase, scan.nxt = "idle", 0
     end
+    if key == "breakin" then
+        doors = {} -- each door is looked at anew
+    end
     if key == "places" and value then
         places_last_pass = -1000.0
         places_report = true
@@ -1508,8 +1640,10 @@ page:add_toggle("all", "Open everything", "Weapons everywhere, auto-unlock doors
     on.weapons and on.doors and on.places, set_all)
 page:add_toggle("weapons", "Weapons everywhere", "Clears the no-weapons bit that clubs and safe places set.", on.weapons,
     function(v) set_flag("weapons", v, "weapons everywhere") end)
-page:add_toggle("doors", "Auto-unlock doors around me", "Unlocks the doors within 30 m and at the entrances of listed buildings near you. The two pauses below apply.", on.doors,
+page:add_toggle("doors", "Auto-unlock doors around me", "Every locked door within 60 m, straight from the game's own list. The two pauses below apply. Buildings of VI Interiors keep their own locks.", on.doors,
     function(v) set_flag("doors", v, "auto-unlock doors") end)
+page:add_toggle("breakin", "Shut, but to break open", "Doors stay locked, and you can break them open like those of the game's own shut houses. Off: they are simply open.", on.breakin,
+    function(v) set_flag("breakin", v, "doors to break open") end)
 page:add_toggle("force", "Hold open doors that stay locked", "When a door's lock will not clear, swing it open and keep it open.", on.force,
     function(v) set_flag("force", v, "hold open stuck doors") end)
 page:add_toggle("aim", "Unlock doors I aim at", "Any distance, with a weapon out. The two pauses below apply.", on.aim,
@@ -1708,9 +1842,11 @@ local function main_tick()
                 weapons_tick(ped)
             end
             if on.doors and not doors_on_hold(ped) then
-                scan_tick(ped)
+                if not list_tick(ped) then
+                    scan_tick(ped)
+                    interiors_tick(ped)
+                end
                 doors_follow_up()
-                interiors_tick(ped)
                 doors_report()
             end
         end
