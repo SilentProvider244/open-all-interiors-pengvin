@@ -571,8 +571,27 @@ local function near_vault(x: number, y: number): boolean
     return false
 end
 -- A search reaches further than you stand, so every door found also counts by its own place.
+-- There are hundreds of them, so they are sorted into squares of 4 m, each door into every square it reaches.
+local VI_SQUARES: { [number]: { { number } } } = {}
+local function square(x: number, y: number): number
+    return math.floor(x / 4) * 65536 + math.floor(y / 4)
+end
+for _, d in ipairs(VI_DOORS) do
+    local seen: { [number]: boolean } = {}
+    for _, dx in ipairs({ -1.3, 1.3 }) do
+        for _, dy in ipairs({ -1.3, 1.3 }) do
+            local key = square(d[1] + dx, d[2] + dy)
+            if not seen[key] then
+                seen[key] = true
+                local list = VI_SQUARES[key] or {}
+                VI_SQUARES[key] = list
+                table.insert(list, d)
+            end
+        end
+    end
+end
 local function vi_door(x: number, y: number, z: number): boolean
-    for _, d in ipairs(VI_DOORS) do
+    for _, d in ipairs(VI_SQUARES[square(x, y)] or {}) do
         if math.abs(d[1] - x) < 1.3 and math.abs(d[2] - y) < 1.3 and math.abs(d[3] - z) < 1.0 then
             return true
         end
