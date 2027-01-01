@@ -21,7 +21,7 @@
 -- were locked, and the door-flags request opened all 9 of them.
 --
 -- VISE menu (F4 or Insert, pad RB + D-pad left) > Extensions & Custom Menus > Open Access.
--- PengVIn port (25 Dec 2026, burhan522): no key chords, only the doors near you at first, and doors are left
+-- PengVIn port (25 Dec 2026, SilentProvider244): no key chords, only the doors near you at first, and doors are left
 -- alone in story missions and near the bank vaults. See README.md.
 -- PengVIn port (31 Dec 2026): doors come from the game's own door list (lib\open_access_doorlist), no longer
 -- from searches for objects; "Shut, to break open" as a choice; the doors of VI Interiors are left to it.
