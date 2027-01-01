@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "branch": "main",
+  "mods": [],
+  "linked": [
+    {
+      "id": "open-all-interiors",
+      "added": "2026-12-25T19:12:52Z",
+      "name": "Open All Interiors",
+      "version": "1.0.0-pengvin.6",
+      "author": "AvixWinner (PengVIn port by SilentProvider244)",
+      "updated": "2027-01-01T02:45:15Z",
+      "category": "World",
+      "summary": "Every locked house with rooms inside opens as you walk up to it.",
+      "description": "Unlocks every locked door within 60 m, found in the title's own door list, so houses that are on no list open too. A house without a real door or without rooms stays as it is. The VISE menu has more, off at first: doors that stay shut until you break them open, places the story keeps closed, weapons indoors, holding stuck doors open and teleports to interiors.",
+      "library": "libopen_all_interiors.so",
+      "source": "https://github.com/SilentProvider244/open-all-interiors-pengvin/tree/133d1942756dd2ad660c29848a8e775bed662d50",
+      "cxx": false,
+      "prebuilt": {
+        "repo": "SilentProvider244/open-all-interiors-pengvin",
+        "tag": "v1.0.0-pengvin.6",
+        "asset": "OpenAllInteriors-1.0.0-pengvin.6.zip",
+        "sha256": "752173c2a60905b9d3d0efd96c10c2ba8fe7fed010a21c840b7a40ed73e6e4a8",
+        "size": 274993
+      },
+      "requires": [
+        "vise"
+      ],
+      "hotkeys": "None (VISE menu: Extensions, Open Access)",
+      "notes": "Doors, also the ones you aim at, are left alone in story missions and within 90 m of the eight bank vaults; each pause has a switch in the menu. Back up your saves before switching on \"Unlock all story places\": it changes what the story allows. Buildings of VI Interiors keep their own locks. Works on title 1.0.2.1. Report problems with this port to its own repository, not to AvixWinner.",
+      "upstream": "https://github.com/AvixWinner/open-all-interiors",
+      "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\">\n  <defs>\n    <linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#7b5cff\"/><stop offset=\"1\" stop-color=\"#2a1666\"/></linearGradient>\n    <linearGradient id=\"l\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#ffe58a\"/><stop offset=\"1\" stop-color=\"#ffb52e\"/></linearGradient>\n  </defs>\n  <rect width=\"48\" height=\"48\" fill=\"url(#g)\"/>\n  <path d=\"M15 39 H34 L42 48 H15 Z\" fill=\"#ffd23f\" fill-opacity=\".35\"/>\n  <rect x=\"15\" y=\"9\" width=\"19\" height=\"30\" fill=\"url(#l)\"/>\n  <path d=\"M13.5 39 V7.5 H35.5 V39\" fill=\"none\" stroke=\"#fff\" stroke-width=\"3\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>\n  <path d=\"M15 9 L26 13 V43.5 L15 39 Z\" fill=\"#1d0f4a\" stroke=\"#fff\" stroke-width=\"1.5\" stroke-linejoin=\"round\"/>\n  <circle cx=\"22.8\" cy=\"27.5\" r=\"1.8\" fill=\"#ffd23f\"/>\n</svg>"
+    }
+  ]
+}
