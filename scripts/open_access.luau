@@ -310,48 +310,55 @@ end
 -- Finding objects and doors (item sets)
 -- ---------------------------------------------------------------------------
 
-local scan_set: any = nil
+-- Changed here: the scripts of all mods share one list of the game. Whoever asks for one while another is open gets
+-- that one, with what is in it, and it holds 256 things. So it is opened, read and closed within one call; what was
+-- found is kept here. While it stayed open between ticks, other mods that looked for people could miss them.
+local listed: { string } = {}
 
-local function itemset(): any
-    if scan_set ~= nil then
-        local ok, valid = call("ITEMSETS::IS_ITEMSET_VALID", "u64->b", scan_set)
-        if ok and valid == true then
-            return scan_set
-        end
+-- Opening a list crashes while no script of the game runs, which is asked right before.
+local function open_list(): any
+    local ok, thread = pcall(vise.native.call, "SCRIPT::GET_ID_OF_THIS_THREAD", "->i32")
+    if not ok or type(thread) ~= "number" or thread == 0 then
+        return nil
     end
-    local ok, h = call("ITEMSETS::CREATE_ITEMSET", "b->u64", true)
-    if ok and not u64_is_zero(h) then
-        scan_set = h
-        return h
+    local okS, set = call("ITEMSETS::CREATE_ITEMSET", "b->u64", true)
+    if not okS or u64_is_zero(set) then
+        return nil
     end
-    return nil
+    call("ITEMSETS::_CLEAR_ITEMSET", "u64->", set) -- it may be one that another mod left open
+    return set
 end
 
--- Fills the item set with entities of etype near a point; returns how many it holds.
-local function fill_near(x: number, y: number, z: number, r: number, etype: number): number
-    local set = itemset()
+-- Reads the entities of etype near a point into `listed`; returns how many things the game found. With closer_next
+-- a full list is not read, as the caller looks again closer in.
+local function fill_near(x: number, y: number, z: number, r: number, etype: number, closer_next: boolean?): number
+    listed = {}
+    local set = open_list()
     if set == nil then
         return 0
     end
-    call("ITEMSETS::_CLEAR_ITEMSET", "u64->", set)
     call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,u64,i32->i32", x, y, z, r, set, etype)
     local ok, size = call("ITEMSETS::GET_ITEMSET_SIZE", "u64->i32", set)
-    if ok and type(size) == "number" and size > 0 then
-        return math.min(size, 2000)
+    local n = if ok and type(size) == "number" and size > 0 then math.min(size, 256) else 0
+    if not (closer_next and n >= 250) then
+        for i = 0, n - 1 do
+            local okI, item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,u64->u64", i, set)
+            if okI and not u64_is_zero(item) then
+                local okE, ent = call("MISC::_GET_ENTITY_FROM_ITEM", "u64->h", item)
+                if okE and vise.native.handle_valid(ent) then
+                    listed[i] = ent
+                end
+            end
+        end
     end
-    return 0
+    call("ITEMSETS::DESTROY_ITEMSET", "u64->", set)
+    return n
 end
 
+-- One of them, if it is still there: they are looked at over several ticks.
 local function entity_at(i: number): string?
-    local ok, item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,u64->u64", i, scan_set)
-    if not ok or u64_is_zero(item) then
-        return nil
-    end
-    local okE, ent = call("MISC::_GET_ENTITY_FROM_ITEM", "u64->h", item)
-    if okE and vise.native.handle_valid(ent) then
-        return ent
-    end
-    return nil
+    local ent = listed[i]
+    return if ent ~= nil and vise.native.handle_valid(ent) then ent else nil
 end
 
 -- _GET_DOOR_FROM_ENTITY crashes on an object that is not a door (8 Dec 14:07), so each entity is asked
@@ -677,7 +684,7 @@ local function scan_tick(ped: string)
             local e = entrances[scan.ent_i]
             cx, cy, cz, radii, rung, oks = e[1], e[2], e[3] + 1.0, ENTRANCE_RADII, scan.ent_rung, scan.ok_ent
         end
-        scan.n = fill_near(cx, cy, cz, radii[rung], learned.etype)
+        scan.n = fill_near(cx, cy, cz, radii[rung], learned.etype, rung < #radii)
         local full = scan.n >= 250
         if full then
             if kind == "close" then
@@ -691,7 +698,7 @@ local function scan_tick(ped: string)
         while scan.n >= 250 and rung < #radii do
             rung += 1
             oks = 0
-            scan.n = fill_near(cx, cy, cz, radii[rung], learned.etype)
+            scan.n = fill_near(cx, cy, cz, radii[rung], learned.etype, rung < #radii)
         end
         if not full and rung > 1 then
             oks += 1
@@ -1270,9 +1277,9 @@ local function probe()
         return
     end
     -- v7: details for a place that will not open: every door within 10 m, then the listed interiors
-    -- within 40 m, nearest first. Takes the scan's item set, so the scan starts over afterwards.
+    -- within 40 m, nearest first. Takes what the scan had found, so the scan starts over afterwards.
     local r = 10.0
-    local n = fill_near(x, y, z, r, learned.etype)
+    local n = fill_near(x, y, z, r, learned.etype, true)
     if n >= 250 then -- full: the doors could be cut off, look closer
         r = 4.0
         n = fill_near(x, y, z, r, learned.etype)
@@ -1772,9 +1779,6 @@ local function world_ready(): boolean
     local loading = ask("DLC::GET_IS_LOADING_SCREEN_ACTIVE", "->b")
     local faded = ask("CAMERA::IS_SCREEN_FADED_OUT", "->b")
     local here = type(thread) == "number" and thread ~= 0
-    if not here or loading ~= false then
-        scan_set = nil -- it went with the script it was booked on
-    end
     if not here or loading ~= false or faded ~= false then
         world.since = -1.0
         doors = {}
@@ -1799,7 +1803,6 @@ local function world_ready(): boolean
     if halted and world.retries < RETRIES and clock - world.since >= RETRY_AFTER then
         world.retries += 1
         halted = false
-        scan_set = nil
         log(string.format("trying again after a crashed game call (%d of %d)", world.retries, RETRIES))
     end
     return true
@@ -1910,8 +1913,8 @@ vise.on_tick(function(dt: number)
     end
 end)
 
--- A reload or switching the mod off: give back the interior a teleport holds and the item set. Not when the game
--- closes, and not after a game call crashed.
+-- A reload or switching the mod off: give back the interior a teleport holds. Not when the game closes, and not
+-- after a game call crashed.
 if type(vise.on_unload) == "function" then
     vise.on_unload(function(reason: string)
         if reason == "shutdown" or halted then
@@ -1925,13 +1928,6 @@ if type(vise.on_unload) == "function" then
             end
         end
         pinned = {}
-        if scan_set ~= nil then
-            local ok, valid = call("ITEMSETS::IS_ITEMSET_VALID", "u64->b", scan_set)
-            if ok and valid == true then
-                call("ITEMSETS::DESTROY_ITEMSET", "u64->", scan_set)
-            end
-            scan_set = nil
-        end
     end)
 end
 
